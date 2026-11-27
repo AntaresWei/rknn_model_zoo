@@ -96,8 +96,8 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.conf <= 1 or not 0 <= args.iou <= 1:
         parser.error("--conf and --iou must be between 0 and 1")
-    if args.output.resolve() == args.image.resolve():
-        parser.error("--output must differ from --image")
+    if args.output.resolve() in (args.image.resolve(), args.model.resolve()):
+        parser.error("--output must differ from the input files")
 
     image = cv2.imread(str(args.image))
     if image is None:

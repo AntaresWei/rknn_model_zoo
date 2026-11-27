@@ -8,8 +8,8 @@
 
 ```bash
 .venv/bin/python rknn_model_zoo/examples/yolo11-seg/python/yolo11_seg.py \
-  --model weights/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn \
-  --image input_color.jpg \
+  --model weights/tank/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn \
+  --image data/tank_input_color.jpg \
   --output rknn_model_zoo/examples/yolo11-seg/result/input_color_seg.png
 ```
 
@@ -24,8 +24,8 @@ example=rknn_model_zoo/examples/yolo11-seg
 cmake -S "$example/cpp" -B "$example/cpp/build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$example/cpp/build" -j2
 "$example/cpp/build/rknn_yolo11_seg_demo" \
-  --model weights/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn \
-  --image input_color.jpg \
+  --model weights/tank/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn \
+  --image data/tank_input_color.jpg \
   --output "$example/result/input_color_seg_cpp.png"
 ```
 
@@ -53,6 +53,6 @@ cmake --build "$example/cpp/build" -j2
 
 ```bash
 python rknn_model_zoo/examples/yolo11-seg/convert/convert_yolo11_seg.py \
-  --onnx weights/cover_innerCover_hole_seg11_s_640_20260323.onnx \
-  --output weights/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn
+  --onnx weights/tank/cover_innerCover_hole_seg11_s_640_20260323.onnx \
+  --output weights/tank/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn
 ```

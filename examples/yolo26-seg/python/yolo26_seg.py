@@ -7,7 +7,8 @@ import sys
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+MODEL_ZOO_DIR = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(MODEL_ZOO_DIR))
 from py_utils.segmentation import INPUT_SIZE, infer, preprocess
 
 STRIDES = (8, 16, 32)
@@ -21,6 +22,7 @@ HEAD_SHAPES = (
     (1, 32, 160, 160),
 )
 PACKED_SHAPES = ((1, MAX_DET, 38), HEAD_SHAPES[-1])
+COCO_LABELS = MODEL_ZOO_DIR / "examples" / "yolo26" / "model" / "coco_80_labels_list.txt"
 
 
 def grid():
@@ -74,7 +76,10 @@ def instances(outputs, image_shape, content_rect, confidence):
     channels, proto_height, proto_width = proto.shape
     flat_proto = proto.reshape(channels, -1)
     for row in rows[0, rows[0, :, 4] > confidence]:
-        class_id = int(np.rint(row[5]))
+        label = row[5]
+        if not 0 <= label < NUM_CLASSES or label != np.floor(label) or not np.isfinite(row[:4]).all():
+            continue
+        class_id = int(label)
         box = (row[:4].astype(np.float32).reshape(2, 2) - (left, top)) * scale
         box = np.clip(box, (0, 0), (width, height))
         (x1, y1), (x2, y2) = np.ceil(box).astype(int)
@@ -100,6 +105,9 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.conf <= 1 or args.output.resolve() in (args.model.resolve(), args.image.resolve()):
         parser.error("置信度阈值须介于 0 和 1，输出路径须与模型、输入图片不同")
+    class_names = [line.strip() for line in COCO_LABELS.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(class_names) != NUM_CLASSES:
+        raise ValueError(f"预期 {NUM_CLASSES} 个 COCO 类名，实际为 {len(class_names)}")
     image = cv2.imread(str(args.image))
     if image is None:
         raise ValueError(f"无法读取 {args.image}")
@@ -107,7 +115,7 @@ def main():
     outputs = infer(args.model, input_tensor)
     count = 0
     for class_id, score, box, mask in instances(outputs, image.shape, content_rect, args.conf):
-        label = {15: "cat", 72: "refrigerator"}.get(class_id, f"class {class_id}")
+        label = class_names[class_id]
         color = (45, 210, 80)
         image[mask] = image[mask] * 0.6 + np.asarray(color) * 0.4
         x1, y1, x2, y2 = np.rint(box).astype(int)
