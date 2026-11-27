@@ -1,11 +1,4 @@
-r"""
-将现有 ONNX 转换到指定 opset，默认 19。
-
-stem='yolo26n-seg'
-python convert_onnx_opset.py \
-  "../${stem}.onnx" \
-  -o "./export_rknn/${stem}-op19.onnx"
-"""
+"""将现有 ONNX 转换到指定 opset，默认 19。"""
 
 import argparse
 import math

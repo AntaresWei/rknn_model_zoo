@@ -10,7 +10,9 @@ from tempfile import TemporaryDirectory
 import cv2
 import onnx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rknn_model_zoo"))
+CONVERT_DIR = Path(__file__).resolve().parent
+MODEL_ZOO_DIR = CONVERT_DIR.parents[2]
+sys.path.insert(0, str(MODEL_ZOO_DIR))
 from py_utils.coco_utils import COCO_test_helper
 
 
@@ -25,7 +27,7 @@ def input_size(onnx_path):
 
 
 def main():
-    seg_dir = Path(__file__).resolve().parents[1] / "yolo11-seg"
+    seg_dir = MODEL_ZOO_DIR.parent / "rknn_trans" / "yolo11-seg"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path, help="COCO images/val2017 目录")
     parser.add_argument("--onnx", type=Path, default=seg_dir / "yolo26n-seg-op19.onnx")
@@ -44,7 +46,7 @@ def main():
     cv2.setNumThreads(1)
 
     print(f"从 {len(images)} 张图片选取 {len(selected)} 张校准（seed={args.seed}）", flush=True)
-    with TemporaryDirectory(prefix=".coco-calibration-", dir=Path(__file__).resolve().parent) as directory:
+    with TemporaryDirectory(prefix=".coco-calibration-") as directory:
         calibration_dir = Path(directory)
         dataset = calibration_dir / "dataset.txt"
         with dataset.open("w", encoding="utf-8") as listing:
@@ -61,7 +63,7 @@ def main():
 
         subprocess.run(
             [
-                sys.executable, str(seg_dir / "convert_yolo11_seg.py"), str(args.onnx),
+                sys.executable, str(CONVERT_DIR / "convert_yolo11_seg.py"), str(args.onnx),
                 "--dtype", "i8", "--dataset", str(dataset), "--output", str(args.output),
             ],
             check=True,
