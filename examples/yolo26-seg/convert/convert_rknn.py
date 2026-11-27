@@ -11,7 +11,7 @@ from rknn.api import RKNN
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("onnx_path")
-    parser.add_argument("--output", default="yolo11_seg_rk3588.rknn")
+    parser.add_argument("--output", default="yolo26n_seg_rk3588.rknn")
     parser.add_argument("--dtype", choices=["fp", "i8"], default="fp")
     parser.add_argument("--dataset", help="INT8 calibration dataset txt file")
     args = parser.parse_args()

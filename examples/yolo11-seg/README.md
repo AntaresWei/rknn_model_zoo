@@ -7,10 +7,10 @@
 在 `/projects/yolo-seg` 下运行。板端使用现有的 `.venv`，其中包含 RKNN Toolkit Lite2、OpenCV 和 NumPy。
 
 ```bash
-.venv/bin/python rknn_model_zoo/examples/yolo11_seg/python/yolo11_seg.py \
+.venv/bin/python rknn_model_zoo/examples/yolo11-seg/python/yolo11_seg.py \
   --model weights/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn \
   --image input_color.jpg \
-  --output rknn_model_zoo/examples/yolo11_seg/result/input_color_seg.png
+  --output rknn_model_zoo/examples/yolo11-seg/result/input_color_seg.png
 ```
 
 输出 PNG 保持原图尺寸。终端会打印每个实例的类别、置信度、原图框坐标和掩膜像素数。默认置信度阈值为 `0.25`，可通过 `--conf` 调整。
@@ -20,7 +20,7 @@
 在 RK3588 Linux 板上的 `/projects/yolo-seg` 下执行。编译使用 C++17、CMake、OpenCV C++ 开发库和 `librknnrt.so`，模型使用上面相同的 `*-fp-cpu-decode.rknn`。
 
 ```bash
-example=rknn_model_zoo/examples/yolo11_seg
+example=rknn_model_zoo/examples/yolo11-seg
 cmake -S "$example/cpp" -B "$example/cpp/build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$example/cpp/build" -j2
 "$example/cpp/build/rknn_yolo11_seg_demo" \
@@ -52,7 +52,7 @@ cmake --build "$example/cpp/build" -j2
 在安装了 RKNN Toolkit2 2.5.0 的转换环境中，从同一目录运行。转换脚本会将高于 19 的 ONNX opset 转为 19，并导出供板端脚本读取的四个张量。
 
 ```bash
-python rknn_model_zoo/examples/yolo11_seg/python/convert.py \
+python rknn_model_zoo/examples/yolo11-seg/convert/convert_yolo11_seg.py \
   --onnx weights/cover_innerCover_hole_seg11_s_640_20260323.onnx \
   --output weights/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn
 ```

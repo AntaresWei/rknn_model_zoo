@@ -63,7 +63,7 @@ def main():
 
         subprocess.run(
             [
-                sys.executable, str(CONVERT_DIR / "convert_yolo11_seg.py"), str(args.onnx),
+                sys.executable, str(CONVERT_DIR / "convert_rknn.py"), str(args.onnx),
                 "--dtype", "i8", "--dataset", str(dataset), "--output", str(args.output),
             ],
             check=True,

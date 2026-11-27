@@ -1,4 +1,4 @@
-"""将 YOLO26n-seg 的坐标、分数、类别及掩码系数分开量化。"""
+"""将 YOLO26n-seg 导出为分开量化的 RK3588 INT8 模型。"""
 
 import argparse
 import os
@@ -15,9 +15,39 @@ from rknn.api import RKNN
 
 MODEL_ZOO_DIR = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(MODEL_ZOO_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from py_utils.coco_utils import COCO_test_helper
+from py_utils.segmentation import preprocess
+from yolo26_seg import HEAD_SHAPES, decoded_outputs, instances
 
 OUTPUTS = (("boxes", 4), ("scores", 1), ("class_ids", 1), ("mask_coeffs", 32))
+
+
+def extract_head(model):
+    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    tensors = (
+        ("/model.23/Concat_output_0", "distances"),
+        ("/model.23/Sigmoid_output_0", "scores"),
+        ("/model.23/Concat_2_output_0", "mask_coeffs"),
+        ("output1", "output1"),
+    )
+    shapes = {
+        value.name: tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim)
+        for value in (*model.graph.value_info, *model.graph.output)
+    }
+    if tuple(shapes.get(source) for source, _ in tensors) != HEAD_SHAPES:
+        raise ValueError("预期 YOLO26n-seg 固定 640×640 的 COCO 检测头")
+    # 截在网格加减和像素步长乘法前，一并移出 TopK 和按索引取框、取系数。
+    head = onnx.utils.Extractor(model).extract_model(
+        [value.name for value in model.graph.input], [source for source, _ in tensors],
+    )
+    for value, (source, name) in zip(head.graph.output, tensors):
+        if source != name:
+            head.graph.node.append(helper.make_node("Cast", [source], [name], to=TensorProto.FLOAT))
+            value.name = name
+            value.type.tensor_type.elem_type = TensorProto.FLOAT
+    onnx.checker.check_model(head, full_check=True)
+    return head
 
 
 def split_outputs(model):
@@ -78,7 +108,7 @@ def padded_image(path, shape):
     return COCO_test_helper().letter_box(image, shape, (114, 114, 114))
 
 
-def verify_onnx(source, split, image):
+def verify_onnx(source, split, image, cpu_decode, conf):
     import onnxruntime as ort
 
     options = ort.SessionOptions()
@@ -89,16 +119,44 @@ def verify_onnx(source, split, image):
     original = ort.InferenceSession(str(source), options, providers=["CPUExecutionProvider"])
     separate = ort.InferenceSession(str(split), options, providers=["CPUExecutionProvider"])
     packed, proto = original.run(None, feeds)
-    *detections, separate_proto = separate.run(None, feeds)
-    np.testing.assert_array_equal(np.concatenate(detections, axis=-1), packed)
+    outputs = separate.run(None, feeds)
+    if cpu_decode:
+        rows, separate_proto = decoded_outputs(outputs, min_confidence=conf)
+        expected = packed[0, packed[0, :, 4] > conf]
+        np.testing.assert_array_equal(rows[0, :, 5:], expected[:, 5:])
+        # 原图在 TopK 分数输出和坐标计算中仍有 FP16 舍入。
+        np.testing.assert_allclose(rows[0, :, 4], expected[:, 4], atol=5e-4, rtol=0)
+        np.testing.assert_allclose(rows[0, :, :4], expected[:, :4], atol=0.6, rtol=1e-3)
+        print(f"ONNX 对照通过，阈值 {conf} 以上的类别和掩膜系数一致，分数和坐标通过误差校验", flush=True)
+    else:
+        *detections, separate_proto = outputs
+        np.testing.assert_array_equal(np.concatenate(detections, axis=-1), packed)
+        print("ONNX 对照通过，重新拼接的检测结果与原图逐元素一致", flush=True)
     np.testing.assert_array_equal(separate_proto, proto)
-    print("ONNX 对照通过，拆分后重新拼接的检测结果和掩码原型与原图逐元素一致", flush=True)
+    return packed, proto
 
 
-def check_simulator(rknn, image, conf):
+def check_simulator(rknn, image, conf, cpu_decode, original, reference):
     if rknn.init_runtime() != 0:
         raise RuntimeError("RKNN 模拟器初始化失败")
     outputs = rknn.inference(inputs=[image[None]], data_format=["nhwc"])
+    if cpu_decode:
+        if outputs is None or not all(np.isfinite(value).all() for value in outputs):
+            raise ValueError("RKNN 模拟器输出无效")
+        _, content_rect = preprocess(original)
+        sim = list(instances(outputs, original.shape, content_rect, conf))
+        if not sim:
+            raise ValueError(f"RKNN 模拟器在阈值 {conf} 下无有效掩膜，最高分 {outputs[1].max():.6f}")
+        expected = list(instances(reference, original.shape, content_rect, conf))
+        print(f"RKNN 模拟器在阈值 {conf} 下生成 {len(sim)} 个有效掩膜", flush=True)
+        for label, score, box, mask in sim:
+            overlaps = [
+                np.count_nonzero(mask & reference_mask) / np.count_nonzero(mask | reference_mask)
+                for ref_label, _, _, reference_mask in expected if label == ref_label
+            ]
+            print(f"类别 {label}，分数 {score:.6f}，原图框 {box.round(2).tolist()}，"
+                  f"同类最佳 ONNX 掩膜 IoU {max(overlaps, default=0):.2%}", flush=True)
+        return
     shapes = [(1, 300, width) for _, width in OUTPUTS] + [(1, 32, 160, 160)]
     if outputs is None or [value.shape for value in outputs] != shapes:
         raise ValueError("RKNN 模拟器的输出形状与拆分模型不一致")
@@ -118,8 +176,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path, help="COCO images/val2017 目录")
     parser.add_argument("--onnx", type=Path, default=model_dir / "yolo26n-seg-op19.onnx")
-    parser.add_argument("--output", type=Path,
-                        default=model_dir / "export_rknn" / "yolo26n-seg-rk3588-int8-split.rknn")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--cpu-decode", action="store_true", help="输出原始边距、概率和掩膜系数，在 CPU 解码")
     parser.add_argument("--samples", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--check-image", type=Path, help="用该图校验 ONNX 并运行 INT8 模拟器")
@@ -129,26 +187,30 @@ def main():
     images = sorted(args.images.glob("*.jpg"))
     if not 0 < args.samples <= len(images):
         parser.error(f"--samples 须为正数且不超过 JPEG 数量（{len(images)}）")
-    output = args.output.absolute()
+    suffix = "cpu-decode" if args.cpu_decode else "split"
+    output = (args.output or model_dir / "export_rknn" / f"yolo26n-seg-rk3588-int8-{suffix}.rknn").absolute()
     if output.suffix != ".rknn" or output.exists():
         parser.error("--output 须为尚未存在的 .rknn 文件")
     output.parent.mkdir(parents=True, exist_ok=True)
     cv2.setNumThreads(1)
-    model = split_outputs(onnx.load(args.onnx))
     source = args.onnx.resolve()
+    model = onnx.load(source)
+    model = extract_head(model) if args.cpu_decode else split_outputs(model)
     _, _, height, width = [d.dim_value for d in model.graph.input[0].type.tensor_type.shape.dim]
     shape = (height, width)
-    check_image = None if args.check_image is None else cv2.cvtColor(
-        padded_image(args.check_image, shape), cv2.COLOR_BGR2RGB
-    )
+    if args.check_image is not None:
+        original = cv2.imread(str(args.check_image))
+        if original is None:
+            raise ValueError(f"无法读取图片 {args.check_image}")
+        check_image = preprocess(original)[0][0]
 
     original_dir = Path.cwd()
     with TemporaryDirectory(prefix=".rknn-split-", dir=output.parent) as directory:
         work = Path(directory)
         split = work / "split.onnx"
         onnx.save(model, split)
-        if check_image is not None:
-            verify_onnx(source, split, check_image)
+        if args.check_image is not None:
+            reference = verify_onnx(source, split, check_image, args.cpu_decode, args.conf)
         dataset = work / "dataset.txt"
         with dataset.open("w", encoding="utf-8") as listing:
             for sample in Random(args.seed).sample(images, args.samples):
@@ -174,8 +236,8 @@ def main():
                 staged = work / output.name
                 if rknn.export_rknn(str(staged)) != 0:
                     raise RuntimeError("RKNN 导出失败")
-                if check_image is not None:
-                    check_simulator(rknn, check_image, args.conf)
+                if args.check_image is not None:
+                    check_simulator(rknn, check_image, args.conf, args.cpu_decode, original, reference)
             finally:
                 rknn.release()
         finally:

@@ -1,52 +1,21 @@
-"""Run the RK3588 YOLO11s-seg model built by convert.py on one image."""
+"""Run the RK3588 YOLO11s-seg model built by convert_yolo11_seg.py on one image."""
 
 import argparse
 from pathlib import Path
+import sys
 
 import cv2
 import numpy as np
-from rknnlite.api import RKNNLite
 
 
-INPUT_SIZE = 640
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from py_utils.segmentation import INPUT_SIZE, infer, preprocess
+
+
 STRIDES = (8, 16, 32)
 CLASS_NAMES = ("gun", "inner_cover", "tank_cover", "tank_hole")
 COLORS = ((30, 160, 240), (235, 155, 30), (45, 210, 80), (210, 80, 220))
 OUTPUT_SHAPES = ((1, 64, 8400), (1, 4, 8400), (1, 32, 8400), (1, 32, 160, 160))
-
-
-def preprocess(image):
-    height, width = image.shape[:2]
-    scale = INPUT_SIZE / max(height, width)
-    resized_width = max(round(width * scale), 1)
-    resized_height = max(round(height * scale), 1)
-    resized = cv2.resize(image, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
-    pad_width, pad_height = INPUT_SIZE - resized_width, INPUT_SIZE - resized_height
-    left, top = pad_width // 2, pad_height // 2
-    padded = cv2.copyMakeBorder(
-        resized, top, pad_height - top, left, pad_width - left,
-        cv2.BORDER_CONSTANT, value=(114, 114, 114),
-    )
-    rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
-    # The RKNN model applies the division by 255 to these uint8 pixels.
-    return rgb[None], (left, top, resized_width, resized_height)
-
-
-def infer(model_path, input_tensor):
-    rknn = RKNNLite()
-    try:
-        ret = rknn.load_rknn(str(model_path))
-        if ret != 0:
-            raise RuntimeError(f"load_rknn failed: {ret}")
-        ret = rknn.init_runtime(core_mask=RKNNLite.NPU_CORE_AUTO)
-        if ret != 0:
-            raise RuntimeError(f"init_runtime failed: {ret}")
-        outputs = rknn.inference(inputs=[input_tensor], data_format=["nhwc"])
-        if outputs is None:
-            raise RuntimeError("RKNN inference failed")
-        return outputs
-    finally:
-        rknn.release()
 
 
 def decode_boxes(regression, candidates):
@@ -70,7 +39,7 @@ def decode_boxes(regression, candidates):
 def postprocess(outputs, image_shape, content_rect, confidence=0.25, iou=0.45):
     shapes = tuple(output.shape for output in outputs)
     if shapes != OUTPUT_SHAPES:
-        raise ValueError(f"Expected the four outputs from convert.py, got {shapes}")
+        raise ValueError(f"Expected the four outputs from convert_yolo11_seg.py, got {shapes}")
     regression, class_scores, mask_coefficients, prototypes = outputs
     class_ids = class_scores[0].argmax(axis=0)
     scores = class_scores[0].max(axis=0)
