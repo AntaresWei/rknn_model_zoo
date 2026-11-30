@@ -116,9 +116,20 @@ cd python
 # Inference with ONNX model
 python yolo26.py --model_path <onnx_model> --img_show
 
-# Inference with RKNN model
+# Remote inference with RKNN Toolkit2
 python yolo26.py --model_path <rknn_model> --target <TARGET_PLATFORM> --img_show
 ```
+
+For local inference on the RK3588 board using RKNNLite, run this from `/projects/yolo-seg`:
+
+```bash
+example=rknn_model_zoo/examples/yolo26
+.venv/bin/python "$example/python/yolo26.py" \
+  --model_path weights/coco/yolo26n-op19-rk3588-int8.rknn \
+  --img_save --result_dir "$example/result/int8"
+```
+
+The same entry point accepts FP16 models. RKNNLite returns dequantized boxes and class scores for INT8, so both precisions use the same detection post-processing.
 
 *Description:*
 

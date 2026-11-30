@@ -2,18 +2,16 @@ import os
 import cv2
 import sys
 import argparse
+from pathlib import Path
+from platform import machine
 
-# add path
-realpath = os.path.abspath(__file__)
-_sep = os.path.sep
-realpath = realpath.split(_sep)
-sys.path.append(os.path.join(realpath[0]+_sep, *realpath[1:realpath.index('rknn_model_zoo')+1]))
+# Locate shared code and bundled images regardless of the working directory.
+EXAMPLE_DIR = Path(__file__).resolve().parents[1]
+MODEL_ZOO_DIR = EXAMPLE_DIR.parents[1]
+sys.path.insert(0, str(MODEL_ZOO_DIR))
 
 from py_utils.coco_utils import COCO_test_helper
 import numpy as np
-
-import onnx
-import onnxruntime
 
 OBJ_THRESH = 0.25
 
@@ -35,80 +33,56 @@ coco_id_list = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 2
          64, 65, 67, 70, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90]
 
 
-def add_intermediate_outputs(model_path, output_names):
-    """Add intermediate nodes as model outputs for truncation (ONNX only)"""
+def load_onnx_model(model_path):
+    import onnx
+
     model = onnx.load(model_path)
-    
-    # Check existing outputs
-    existing_outputs = [obj.name for obj in model.graph.output]
-    
-    # Collect intermediate nodes info
-    value_info_map = {}
-    for node in model.graph.node:
-        for output in node.output:
-            if output in output_names and output not in existing_outputs:
-                value_info_map[output] = onnx.helper.make_empty_tensor_value_info(output)
-    
-    # Add to model outputs
-    for name in output_names:
-        if name in value_info_map:
-            model.graph.output.append(value_info_map[name])
-    
-    return model
+    if [value.name for value in model.graph.output] == YOLO26_OUTPUTS:
+        return model
+
+    available = {name for node in model.graph.node for name in node.output}
+    if not available.issuperset(YOLO26_OUTPUTS):
+        return model
+
+    model = onnx.shape_inference.infer_shapes(model)
+    # Remove the downstream TopK and Gather nodes when the two heads can be extracted.
+    inputs = [value.name for value in model.graph.input]
+    return onnx.utils.Extractor(model).extract_model(inputs, YOLO26_OUTPUTS)
 
 
 def post_process(outputs, conf_threshold=OBJ_THRESH, topk=300):
-    """
-    YOLO26 one2one post-processing (No NMS needed)
-    
-    Args:
-        outputs: list of model outputs [scores, boxes] or [boxes, scores]
-        conf_threshold: confidence threshold
-        topk: maximum number of detections
-    
-    Returns:
-        boxes: (M, 4) - filtered boxes (x1, y1, x2, y2)
-        classes: (M,) - class indices  
-        scores: (M,) - confidence scores
-    """
-    # Determine which output is which based on shape
-    # scores: (1, 80, 8400), boxes: (1, 4, 8400)
-    if outputs[0].shape[1] == 4:
-        boxes, scores = outputs[0], outputs[1]
+    """Filter one-to-one detections before drawing or COCO evaluation."""
+    tensors = [output[0] if output.ndim == 3 and output.shape[0] == 1 else output
+               for output in outputs]
+    if len(tensors) == 1 and tensors[0].ndim == 2 and tensors[0].shape[1] == 6:
+        rows = tensors[0]
+        boxes, scores, classes = rows[:, :4], rows[:, 4], rows[:, 5]
+        indices = np.flatnonzero((scores > conf_threshold) & (classes >= 0)
+                                 & (classes < len(CLASSES)) & (classes == np.floor(classes)))
+    elif len(tensors) == 2 and all(tensor.ndim == 2 for tensor in tensors):
+        boxes, probabilities = tensors
+        if probabilities.shape[0] == 4:
+            boxes, probabilities = probabilities, boxes
+        if boxes.shape[0] != 4 or probabilities.shape != (len(CLASSES), boxes.shape[1]):
+            raise ValueError(f"Unexpected YOLO26 output shapes: {[o.shape for o in outputs]}")
+        boxes = boxes.T
+        scores = probabilities.max(axis=0)
+        indices = np.flatnonzero(scores > conf_threshold)
+        classes = None
     else:
-        boxes, scores = outputs[1], outputs[0]
-    
-    if boxes.ndim == 3:
-        boxes = boxes[0]
-    if scores.ndim == 3:
-        scores = scores[0]
-        
-    # (4, N) -> (N, 4)
-    boxes = boxes.T
-    # (num_classes, N) -> (N, num_classes)
-    scores = scores.T
-    
-    # Get max class score and class id
-    max_scores = scores.max(axis=1)
-    class_ids = scores.argmax(axis=1)
-    
-    # Filter by threshold
-    mask = max_scores > conf_threshold
-    boxes = boxes[mask]
-    max_scores = max_scores[mask]
-    class_ids = class_ids[mask]
-    
-    if len(max_scores) == 0:
+        raise ValueError(f"Unexpected YOLO26 output shapes: {[o.shape for o in outputs]}")
+
+    selected = boxes[indices]
+    valid = np.isfinite(selected).all(axis=1) & (selected[:, 2:] > selected[:, :2]).all(axis=1)
+    indices = indices[valid]
+    if not indices.size:
         return None, None, None
-        
-    # Sort and take TopK
-    if len(max_scores) > topk:
-        indices = np.argsort(max_scores)[::-1][:topk]
-        boxes = boxes[indices]
-        max_scores = max_scores[indices]
-        class_ids = class_ids[indices]
-    
-    return boxes, class_ids, max_scores
+
+    if indices.size > topk:
+        indices = indices[np.argsort(-scores[indices], kind="stable")[:topk]]
+    class_ids = (probabilities[:, indices].argmax(axis=0) if classes is None
+                 else classes[indices].astype(np.intp))
+    return boxes[indices].astype(np.float32, copy=False), class_ids, scores[indices]
 
 
 def draw(image, boxes, scores, classes):
@@ -123,28 +97,63 @@ def draw(image, boxes, scores, classes):
 class ONNX_model_container:
     """ONNX model container with truncation support for YOLO26"""
     def __init__(self, model_path):
-        print(f"Loading ONNX model with truncated outputs: {YOLO26_OUTPUTS}")
-        model_proto = add_intermediate_outputs(model_path, YOLO26_OUTPUTS)
+        import onnxruntime
+
         self.session = onnxruntime.InferenceSession(
-            model_proto.SerializeToString(), 
+            load_onnx_model(model_path).SerializeToString(),
             providers=['CPUExecutionProvider']
         )
-        self.input_name = self.session.get_inputs()[0].name
+        model_input = self.session.get_inputs()[0]
+        self.input_name = model_input.name
+        self.input_dtype = np.float16 if model_input.type == "tensor(float16)" else np.float32
     
     def run(self, input_datas):
-        return self.session.run(YOLO26_OUTPUTS, {self.input_name: input_datas[0]})
+        image = input_datas[0].astype(self.input_dtype, copy=False)
+        return self.session.run(None, {self.input_name: image})
     
     def release(self):
         del self.session
         self.session = None
 
 
+class LocalRKNNModel:
+    def __init__(self, model_path):
+        from rknnlite.api import RKNNLite
+
+        self.runtime = RKNNLite()
+        try:
+            ret = self.runtime.load_rknn(model_path)
+            if ret != 0:
+                raise RuntimeError(f"Failed to load {model_path}: {ret}")
+            ret = self.runtime.init_runtime()
+            if ret != 0:
+                raise RuntimeError(f"Failed to initialize RKNNLite: {ret}")
+        except Exception:
+            self.runtime.release()
+            raise
+
+    def run(self, inputs):
+        # RKNNLite returns dequantized float outputs for INT8 models.
+        outputs = self.runtime.inference(
+            inputs=[image[None] for image in inputs], data_format=["nhwc"] * len(inputs),
+        )
+        if outputs is None:
+            raise RuntimeError("RKNNLite inference failed")
+        return outputs
+
+    def release(self):
+        self.runtime.release()
+
+
 def setup_model(args):
     model_path = args.model_path
     if model_path.endswith('.rknn'):
         platform = 'rknn'
-        from py_utils.rknn_executor import RKNN_model_container 
-        model = RKNN_model_container(args.model_path, args.target, args.device_id)
+        if machine() in ('aarch64', 'armv7l') and args.target is None and args.device_id is None:
+            model = LocalRKNNModel(model_path)
+        else:
+            from py_utils.rknn_executor import RKNN_model_container
+            model = RKNN_model_container(model_path, args.target or 'rk3566', args.device_id)
     elif model_path.endswith('onnx'):
         platform = 'onnx'
         model = ONNX_model_container(args.model_path)
@@ -166,16 +175,19 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='YOLO26 inference demo')
     # basic params
     parser.add_argument('--model_path', type=str, required=True, help='model path, could be .onnx or .rknn file')
-    parser.add_argument('--target', type=str, default='rk3566', help='target RKNPU platform')
+    parser.add_argument('--target', type=str, help='target RKNPU platform for remote inference')
     parser.add_argument('--device_id', type=str, default=None, help='device id')
     
     parser.add_argument('--img_show', action='store_true', default=False, help='draw the result and show')
     parser.add_argument('--img_save', action='store_true', default=False, help='save the result')
+    parser.add_argument('--result_dir', default='./result', help='directory for saved detection images')
 
     # data params
-    parser.add_argument('--anno_json', type=str, default='../../../datasets/COCO/annotations/instances_val2017.json', help='coco annotation path')
+    parser.add_argument('--anno_json', type=str,
+                        default=str(MODEL_ZOO_DIR / 'datasets/COCO/annotations/instances_val2017.json'),
+                        help='coco annotation path')
     # coco val folder: '../../../datasets/COCO//val2017'
-    parser.add_argument('--img_folder', type=str, default='../model', help='img folder path')
+    parser.add_argument('--img_folder', type=str, default=str(EXAMPLE_DIR / 'model'), help='img folder path')
     parser.add_argument('--coco_map_test', action='store_true', help='enable coco map test')
 
     args = parser.parse_args()
@@ -227,10 +239,10 @@ if __name__ == '__main__':
                 draw(img_p, co_helper.get_real_box(boxes), scores, classes)
 
             if args.img_save:
-                if not os.path.exists('./result'):
-                    os.mkdir('./result')
-                result_path = os.path.join('./result', img_name)
-                cv2.imwrite(result_path, img_p)
+                os.makedirs(args.result_dir, exist_ok=True)
+                result_path = os.path.join(args.result_dir, img_name)
+                if not cv2.imwrite(result_path, img_p):
+                    raise OSError(f"Could not save {result_path}")
                 print('Detection result save to {}'.format(result_path))
                         
             if args.img_show:
