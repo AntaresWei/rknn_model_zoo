@@ -1,4 +1,4 @@
-"""用 COCO 验证集图片校准 YOLO 分割模型，导出 RK3588 INT8 RKNN。"""
+"""用 COCO 图片校准 YOLO26n-seg，导出 CPU 解码的 RK3588 INT8 模型。"""
 
 import argparse
 from pathlib import Path
@@ -27,12 +27,12 @@ def input_size(onnx_path):
 
 
 def main():
-    seg_dir = MODEL_ZOO_DIR.parent / "rknn_trans" / "yolo11-seg"
+    model_dir = MODEL_ZOO_DIR.parent / "weights" / "coco"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path, help="COCO images/val2017 目录")
-    parser.add_argument("--onnx", type=Path, default=seg_dir / "yolo26n-seg-op19.onnx")
+    parser.add_argument("--onnx", type=Path, default=model_dir / "yolo26n-seg-op19.onnx")
     parser.add_argument("--output", type=Path,
-                        default=seg_dir / "export_rknn" / "yolo26n-seg-op19-rk3588-int8.rknn")
+                        default=model_dir / "yolo26n-seg-op19-rk3588-int8-cpu-decode.rknn")
     parser.add_argument("--samples", type=int, default=128, help="校准图片数，默认 128")
     parser.add_argument("--seed", type=int, default=0, help="随机采样种子，默认 0")
     args = parser.parse_args()

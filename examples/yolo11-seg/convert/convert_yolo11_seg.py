@@ -1,6 +1,7 @@
-"""Build the RK3588 FP model with box decoding left to the CPU."""
+"""将 YOLO11s-seg 导出为 CPU 解码的 RK3588 FP16 或 INT8 模型。"""
 
 import argparse
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,12 +22,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--onnx", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--dtype", choices=["fp", "i8"], default="fp")
+    parser.add_argument("--dataset", type=Path, help="INT8 校准图片列表")
     args = parser.parse_args()
     if args.output.suffix.lower() != ".rknn":
         parser.error("--output must end in .rknn")
+    if args.dtype == "i8" and args.dataset is None:
+        parser.error("INT8 conversion requires --dataset")
 
-    model = onnx.load(args.onnx)
-    opset = next(item.version for item in model.opset_import if item.domain == "")
+    onnx_path = args.onnx.resolve(strict=True)
+    output = args.output.parent.resolve() / args.output.name
+    if output.resolve() == onnx_path:
+        parser.error("--output must differ from --onnx")
+    dataset = args.dataset.resolve(strict=True) if args.dtype == "i8" else None
+    if dataset is not None and not dataset.is_file():
+        parser.error("--dataset must be a file")
+    model = onnx.load(onnx_path)
+    opset = next(item.version for item in model.opset_import if item.domain in ("", "ai.onnx"))
     if opset > 19:
         model = onnx.version_converter.convert_version(model, 19)
     model = onnx.shape_inference.infer_shapes(model)
@@ -40,34 +52,45 @@ def main():
 
     split_model = onnx.utils.Extractor(model).extract_model(["images"], list(OUTPUTS))
     onnx.checker.check_model(split_model)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=args.output.parent) as temp_dir:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    original_dir = Path.cwd()
+    with TemporaryDirectory(prefix=".rknn-build-", dir=output.parent) as temp_dir:
         split_path = Path(temp_dir) / "seg-heads.onnx"
-        rknn_path = Path(temp_dir) / args.output.name
+        rknn_path = Path(temp_dir) / output.name
         onnx.save(split_model, split_path)
 
-        rknn = RKNN()
+        os.chdir(temp_dir)
         try:
-            ret = rknn.config(
-                target_platform="rk3588",
-                mean_values=[[0, 0, 0]],
-                std_values=[[255, 255, 255]],
-            )
-            if ret != 0:
-                raise RuntimeError(f"rknn.config failed: {ret}")
-            ret = rknn.load_onnx(model=str(split_path))
-            if ret != 0:
-                raise RuntimeError(f"rknn.load_onnx failed: {ret}")
-            ret = rknn.build(do_quantization=False)
-            if ret != 0:
-                raise RuntimeError(f"rknn.build failed: {ret}")
-            ret = rknn.export_rknn(str(rknn_path))
-            if ret != 0:
-                raise RuntimeError(f"rknn.export_rknn failed: {ret}")
+            build_rknn(split_path, rknn_path, dataset)
         finally:
-            rknn.release()
-        rknn_path.replace(args.output)
-    print(f"Saved {args.output}")
+            os.chdir(original_dir)
+        rknn_path.replace(output)
+    print(f"Saved {output}")
+
+
+def build_rknn(onnx_path, output_path, dataset):
+    rknn = RKNN()
+    try:
+        ret = rknn.config(
+            target_platform="rk3588",
+            mean_values=[[0, 0, 0]],
+            std_values=[[255, 255, 255]],
+            quantized_dtype="w8a8",
+        )
+        if ret != 0:
+            raise RuntimeError(f"rknn.config failed: {ret}")
+        ret = rknn.load_onnx(model=str(onnx_path))
+        if ret != 0:
+            raise RuntimeError(f"rknn.load_onnx failed: {ret}")
+        ret = rknn.build(do_quantization=dataset is not None,
+                         dataset=str(dataset) if dataset is not None else None)
+        if ret != 0:
+            raise RuntimeError(f"rknn.build failed: {ret}")
+        ret = rknn.export_rknn(str(output_path))
+        if ret != 0:
+            raise RuntimeError(f"rknn.export_rknn failed: {ret}")
+    finally:
+        rknn.release()
 
 
 if __name__ == "__main__":

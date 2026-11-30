@@ -49,10 +49,13 @@ cmake --build "$example/cpp/build" -j2
 
 ## 从 ONNX 重新转换
 
-在安装了 RKNN Toolkit2 2.5.0 的转换环境中，从同一目录运行。转换脚本会将高于 19 的 ONNX opset 转为 19，并导出供板端脚本读取的四个张量。
+在安装了 RKNN Toolkit2 2.5.0 的转换环境中，从同一目录运行。转换脚本会将高于 19 的 ONNX opset 转为 19，在 DFL 前截取回归张量，并导出供 Python 和 C++ 推理读取的四个张量。
 
 ```bash
 python rknn_model_zoo/examples/yolo11-seg/convert/convert_yolo11_seg.py \
   --onnx weights/tank/cover_innerCover_hole_seg11_s_640_20260323.onnx \
+  --dtype fp \
   --output weights/tank/cover_innerCover_hole_seg11_s_640_20260323-rk3588-fp-cpu-decode.rknn
 ```
+
+默认导出 FP16。导出 INT8 时，改用 `--dtype i8 --dataset /path/to/calibration.txt` 并指定 INT8 输出文件。校准列表每行一张图，建议使用已经等比例缩放并补边到 640 × 640 的业务图片。两个精度版本使用相同的输出顺序和 CPU 后处理。

@@ -1,4 +1,4 @@
-"""将 YOLO26n-seg 导出为分开量化的 RK3588 INT8 模型。"""
+"""用采样图片校准 YOLO26n-seg，导出 CPU 解码的 RK3588 INT8 模型。"""
 
 import argparse
 import os
@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import onnx
 from onnx import TensorProto, helper
-from rknn.api import RKNN
+from convert_rknn import build_rknn, extract_head, load_onnx
 
 MODEL_ZOO_DIR = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(MODEL_ZOO_DIR))
@@ -21,33 +21,6 @@ from py_utils.segmentation import preprocess
 from yolo26_seg import HEAD_SHAPES, decoded_outputs, instances
 
 OUTPUTS = (("boxes", 4), ("scores", 1), ("class_ids", 1), ("mask_coeffs", 32))
-
-
-def extract_head(model):
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    tensors = (
-        ("/model.23/Concat_output_0", "distances"),
-        ("/model.23/Sigmoid_output_0", "scores"),
-        ("/model.23/Concat_2_output_0", "mask_coeffs"),
-        ("output1", "output1"),
-    )
-    shapes = {
-        value.name: tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim)
-        for value in (*model.graph.value_info, *model.graph.output)
-    }
-    if tuple(shapes.get(source) for source, _ in tensors) != HEAD_SHAPES:
-        raise ValueError("预期 YOLO26n-seg 固定 640×640 的 COCO 检测头")
-    # 截在网格加减和像素步长乘法前，一并移出 TopK 和按索引取框、取系数。
-    head = onnx.utils.Extractor(model).extract_model(
-        [value.name for value in model.graph.input], [source for source, _ in tensors],
-    )
-    for value, (source, name) in zip(head.graph.output, tensors):
-        if source != name:
-            head.graph.node.append(helper.make_node("Cast", [source], [name], to=TensorProto.FLOAT))
-            value.name = name
-            value.type.tensor_type.elem_type = TensorProto.FLOAT
-    onnx.checker.check_model(head, full_check=True)
-    return head
 
 
 def split_outputs(model):
@@ -172,12 +145,16 @@ def check_simulator(rknn, image, conf, cpu_decode, original, reference):
 
 
 def main():
-    model_dir = MODEL_ZOO_DIR.parent / "rknn_trans" / "yolo11-seg"
+    model_dir = MODEL_ZOO_DIR.parent / "weights" / "coco"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path, help="COCO images/val2017 目录")
     parser.add_argument("--onnx", type=Path, default=model_dir / "yolo26n-seg-op19.onnx")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--cpu-decode", action="store_true", help="输出原始边距、概率和掩膜系数，在 CPU 解码")
+    output_mode = parser.add_mutually_exclusive_group()
+    output_mode.add_argument("--cpu-decode", dest="cpu_decode", action="store_true", default=True,
+                             help="输出四个张量，在 CPU 解码（默认）")
+    output_mode.add_argument("--split-output", dest="cpu_decode", action="store_false",
+                             help="导出旧版五张量输出，用于转换对照")
     parser.add_argument("--samples", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--check-image", type=Path, help="用该图校验 ONNX 并运行 INT8 模拟器")
@@ -188,13 +165,13 @@ def main():
     if not 0 < args.samples <= len(images):
         parser.error(f"--samples 须为正数且不超过 JPEG 数量（{len(images)}）")
     suffix = "cpu-decode" if args.cpu_decode else "split"
-    output = (args.output or model_dir / "export_rknn" / f"yolo26n-seg-rk3588-int8-{suffix}.rknn").absolute()
+    output = (args.output or model_dir / f"yolo26n-seg-rk3588-int8-{suffix}.rknn").absolute()
     if output.suffix != ".rknn" or output.exists():
         parser.error("--output 须为尚未存在的 .rknn 文件")
     output.parent.mkdir(parents=True, exist_ok=True)
     cv2.setNumThreads(1)
     source = args.onnx.resolve()
-    model = onnx.load(source)
+    model = load_onnx(source)
     model = extract_head(model) if args.cpu_decode else split_outputs(model)
     _, _, height, width = [d.dim_value for d in model.graph.input[0].type.tensor_type.shape.dim]
     shape = (height, width)
@@ -223,23 +200,12 @@ def main():
         print(f"校准图片 {args.samples} 张，seed={args.seed}", flush=True)
         os.chdir(work)
         try:
-            rknn = RKNN(verbose=False)
-            try:
-                if rknn.config(target_platform="rk3588", mean_values=[[0, 0, 0]],
-                               std_values=[[255, 255, 255]], quantized_dtype="w8a8",
-                               disable_rules=["seperate_conv_rs_split"]) != 0:
-                    raise RuntimeError("RKNN 配置失败")
-                if rknn.load_onnx(model=str(split)) != 0:
-                    raise RuntimeError("RKNN 加载拆分 ONNX 失败")
-                if rknn.build(do_quantization=True, dataset=str(dataset)) != 0:
-                    raise RuntimeError("RKNN INT8 构建失败")
-                staged = work / output.name
-                if rknn.export_rknn(str(staged)) != 0:
-                    raise RuntimeError("RKNN 导出失败")
-                if args.check_image is not None:
+            staged = work / output.name
+            verify = None
+            if args.check_image is not None:
+                def verify(rknn):
                     check_simulator(rknn, check_image, args.conf, args.cpu_decode, original, reference)
-            finally:
-                rknn.release()
+            build_rknn(split, staged, dataset, verify=verify)
         finally:
             os.chdir(original_dir)
         os.link(staged, output)

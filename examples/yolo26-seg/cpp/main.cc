@@ -134,7 +134,7 @@ int main(int argc, char* argv[]) {
         const auto shapes = model.output_shapes();
         const bool packed = shapes == kPackedShapes;
         if (!packed && shapes != kHeadShapes) {
-            throw std::runtime_error("Expected YOLO26n-seg packed FP16 outputs or four INT8 "
+            throw std::runtime_error("Expected YOLO26n-seg packed outputs or four "
                                      "outputs for CPU decoding");
         }
 

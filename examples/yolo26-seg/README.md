@@ -4,7 +4,7 @@
 
 ## 板端单图推理
 
-在 `/projects/yolo-seg` 下执行，可将 `precision` 改为 `fp` 运行 FP16。
+在 `/projects/yolo-seg` 下执行。运行新版 FP16 时，将 `precision` 改为 `fp-cpu-decode`。
 
 ```bash
 example=rknn_model_zoo/examples/yolo26-seg
@@ -34,9 +34,23 @@ cmake --build "$example/cpp/build" -j2
 
 | 版本 | RKNN 输出 | CPU 上的处理 |
 | --- | --- | --- |
-| FP16 | `[1, 300, 38]` 已解码检测行和 `[1, 32, 160, 160]` 掩膜原型 | 筛选分数并重建掩膜 |
-| INT8 | `[1, 4, 8400]` 四边距离、`[1, 80, 8400]` 类别分数、`[1, 32, 8400]` 掩膜系数及 `[1, 32, 160, 160]` 掩膜原型 | 在 CPU 上执行两次 TopK，按网格解码坐标，再重建掩膜 |
+| FP16 / INT8，默认转换 | `[1, 4, 8400]` 四边距离、`[1, 80, 8400]` 类别分数、`[1, 32, 8400]` 掩膜系数及 `[1, 32, 160, 160]` 掩膜原型 | 执行两次 TopK，按网格解码坐标，再重建掩膜 |
+| 原版 FP16 | `[1, 300, 38]` 已解码检测行和 `[1, 32, 160, 160]` 掩膜原型 | 筛选分数并重建掩膜 |
 
 INT8 使用 RKNN 运行库按张量反量化。两个版本都沿用 YOLO26 的端到端候选筛选方式。坐标和掩膜会去掉预处理补边并映射回原图。
 
-重新量化时，给 `convert/quantize_yolo26_split_outputs.py` 传入 `--cpu-decode`，即可导出这里使用的四张量 INT8 模型。
+## 从 ONNX 转换
+
+在安装了 RKNN Toolkit2 2.5.0 的转换环境中执行。FP16 和 INT8 默认在坐标解码和 TopK 之前截取四个张量。转换脚本会将高于 19 的 ONNX opset 转为 19。
+
+```bash
+example=rknn_model_zoo/examples/yolo26-seg
+python "$example/convert/convert_rknn.py" weights/coco/yolo26n-seg-op19.onnx \
+  --dtype fp --output weights/coco/yolo26n-seg-coco-rk3588-fp-cpu-decode.rknn
+
+python "$example/convert/quantize_coco_seg.py" data/coco/images/val2017 \
+  --onnx weights/coco/yolo26n-seg-op19.onnx --samples 128 \
+  --output weights/coco/yolo26n-seg-coco-rk3588-int8-cpu-decode.rknn
+```
+
+板端推理时，将 `--model` 指向上面生成的模型文件。使用已有的校准列表时，可以直接调用 `convert_rknn.py --dtype i8 --dataset /path/to/calibration.txt`。复现原版双张量 FP16 时，给转换命令加上 `--packed-output`。

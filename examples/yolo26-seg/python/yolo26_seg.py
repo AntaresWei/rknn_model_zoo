@@ -1,4 +1,4 @@
-"""在 RK3588 上运行 YOLO26n-seg FP16 或 CPU 解码版 INT8。"""
+"""在 RK3588 上运行 YOLO26n-seg FP16 或 INT8，支持四张量 CPU 解码。"""
 
 import argparse
 from pathlib import Path
