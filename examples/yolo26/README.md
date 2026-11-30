@@ -88,7 +88,14 @@ python convert.py ../model/yolo26s.onnx rk3588
 - `<onnx_model>`: Specify ONNX model path.
 - `<TARGET_PLATFORM>`: Specify NPU platform name. Such as 'rk3588'.
 - `<dtype>(optional)`: Specify as `i8` or `fp`. `i8` for doing quantization, `fp` for no quantization. Default is `i8`.
-- `<output_rknn_path>(optional)`: Specify save path for the RKNN model, default save in the same directory as ONNX model with name `yolo26.rknn`
+- `<output_rknn_path>(optional)`: Specify the output path. The default is `model/yolo26.rknn` under the YOLO26 example. The converter creates the output directory and cleans up intermediate files after each build.
+
+To convert an existing `yolo26n-op19.onnx` to RK3588 FP16, run this from the Model Zoo root:
+
+```shell
+python examples/yolo26/python/convert.py \
+  ../weights/yolo26n-op19.onnx rk3588 fp ../weights/yolo26n-op19-rk3588-fp.rknn
+```
 
 
 

@@ -1,79 +1,85 @@
-import sys
-from rknn.api import RKNN
+"""将 YOLO26 检测 ONNX 转换为 Model Zoo 推理示例使用的 RKNN。"""
 
-DATASET_PATH = '../../../datasets/COCO/coco_subset_20.txt'
-DEFAULT_RKNN_PATH = '../model/yolo26.rknn'
-DEFAULT_QUANT = True
+import argparse
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-# YOLO26 truncated output nodes (Sigmoid for detection scores, Mul_2 for bounding boxes)
-YOLO26_OUTPUTS = ['/model.23/Sigmoid_output_0', '/model.23/Mul_2_output_0']
+EXAMPLE_DIR = Path(__file__).resolve().parents[1]
+MODEL_ZOO_DIR = EXAMPLE_DIR.parents[1]
+DATASET_PATH = MODEL_ZOO_DIR / "datasets" / "COCO" / "coco_subset_20.txt"
+DEFAULT_RKNN_PATH = EXAMPLE_DIR / "model" / "yolo26.rknn"
 
-def parse_arg():
-    if len(sys.argv) < 3:
-        print("Usage: python3 {} onnx_model_path [platform] [dtype(optional)] [output_rknn_path(optional)]".format(sys.argv[0]));
-        print("       platform choose from [rk3562, rk3566, rk3568, rk3576, rk3588, rv1103, rv1106, rv1126B]")
-        print("       dtype choose from [i8, fp] for [rk3562, rk3566, rk3568, rk3576, rk3588, rv1126b]")
-        print("       dtype choose from [u8, fp] for [rv1109, rv1126, rk1808]")
-        print("       dtype choose from [i8] for [rv1103, rv1106]")
-        exit(1)
+# 保留分数和已解码的框，现有推理示例在 CPU 上执行阈值筛选和 TopK。
+YOLO26_OUTPUTS = ["/model.23/Sigmoid_output_0", "/model.23/Mul_2_output_0"]
 
-    model_path = sys.argv[1]
-    platform = sys.argv[2]
 
-    do_quant = DEFAULT_QUANT
-    if len(sys.argv) > 3:
-        model_type = sys.argv[3]
-        if model_type not in ['i8', 'fp']:
-            print("ERROR: Invalid model type: {}".format(model_type))
-            exit(1)
-        elif model_type == 'i8':
-            do_quant = True
-        else:
-            do_quant = False
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("onnx_model", type=Path)
+    parser.add_argument("platform", help="目标平台，例如 rk3588")
+    parser.add_argument("dtype", nargs="?", default="i8", choices=("i8", "fp"),
+                        help="i8 使用校准数据，fp 导出 FP16（默认 i8）")
+    parser.add_argument("output", nargs="?", type=Path, default=DEFAULT_RKNN_PATH)
+    return parser.parse_args()
 
-    if len(sys.argv) > 4:
-        output_path = sys.argv[4]
-    else:
-        output_path = DEFAULT_RKNN_PATH
 
-    return model_path, platform, do_quant, output_path
+def export_model(onnx_path, platform, dataset, output):
+    from rknn.api import RKNN
 
-if __name__ == '__main__':
-    model_path, platform, do_quant, output_path = parse_arg()
-
-    # Create RKNN object
     rknn = RKNN(verbose=False)
+    try:
+        print("--> Config model", flush=True)
+        ret = rknn.config(
+            mean_values=[[0, 0, 0]],
+            std_values=[[255, 255, 255]],
+            target_platform=platform,
+        )
+        if ret != 0:
+            raise RuntimeError(f"rknn.config failed: {ret}")
 
-    # Pre-process config
-    print('--> Config model')
-    rknn.config(mean_values=[[0, 0, 0]], std_values=[
-                    [255, 255, 255]], target_platform=platform)
-    print('done')
+        print(f"--> Load model with outputs {YOLO26_OUTPUTS}", flush=True)
+        ret = rknn.load_onnx(model=str(onnx_path), outputs=YOLO26_OUTPUTS)
+        if ret != 0:
+            raise RuntimeError(f"rknn.load_onnx failed: {ret}")
 
-    # Load model with truncated outputs (YOLO26 specific)
-    print('--> Loading model')
-    print('    Truncating outputs to:', YOLO26_OUTPUTS)
-    ret = rknn.load_onnx(model=model_path, outputs=YOLO26_OUTPUTS)
-    if ret != 0:
-        print('Load model failed!')
-        exit(ret)
-    print('done')
+        print("--> Build model", flush=True)
+        ret = rknn.build(do_quantization=dataset is not None,
+                         dataset=str(dataset) if dataset is not None else None)
+        if ret != 0:
+            raise RuntimeError(f"rknn.build failed: {ret}")
 
-    # Build model
-    print('--> Building model')
-    ret = rknn.build(do_quantization=do_quant, dataset=DATASET_PATH)
-    if ret != 0:
-        print('Build model failed!')
-        exit(ret)
-    print('done')
+        print("--> Export RKNN model", flush=True)
+        ret = rknn.export_rknn(str(output))
+        if ret != 0:
+            raise RuntimeError(f"rknn.export_rknn failed: {ret}")
+    finally:
+        rknn.release()
 
-    # Export rknn model
-    print('--> Export rknn model')
-    ret = rknn.export_rknn(output_path)
-    if ret != 0:
-        print('Export rknn model failed!')
-        exit(ret)
-    print('done')
 
-    # Release
-    rknn.release()
+def main():
+    args = parse_args()
+    onnx_path = args.onnx_model.resolve()
+    if not onnx_path.is_file():
+        raise FileNotFoundError(onnx_path)
+
+    output = args.output.absolute()
+    if output.resolve() == onnx_path:
+        raise ValueError("输出路径必须与输入模型不同")
+    dataset = DATASET_PATH if args.dtype == "i8" else None
+    output.parent.mkdir(parents=True, exist_ok=True)
+    original_dir = Path.cwd()
+    # 在当前任务的临时目录构建，随任务清理 Toolkit 生成的中间文件。
+    with TemporaryDirectory(prefix=".rknn-build-", dir=output.parent) as directory:
+        staged = Path(directory) / output.name
+        os.chdir(directory)
+        try:
+            export_model(onnx_path, args.platform, dataset, staged)
+        finally:
+            os.chdir(original_dir)
+        staged.replace(output)
+    print(f"RKNN model saved to {output}")
+
+
+if __name__ == "__main__":
+    main()
