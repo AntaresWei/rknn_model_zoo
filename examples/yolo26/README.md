@@ -76,7 +76,7 @@ cd model
 
 ```shell
 cd python
-python convert.py <onnx_model> <TARGET_PLATFORM> <dtype(optional)> <output_rknn_path(optional)>
+python convert.py <onnx_model> <TARGET_PLATFORM> <dtype(optional)> <output_rknn_path(optional)> [--dataset PATH]
 
 # such as: 
 python convert.py ../model/yolo26s.onnx rk3588
@@ -89,6 +89,7 @@ python convert.py ../model/yolo26s.onnx rk3588
 - `<TARGET_PLATFORM>`: Specify NPU platform name. Such as 'rk3588'.
 - `<dtype>(optional)`: Specify as `i8` or `fp`. `i8` for doing quantization, `fp` for no quantization. Default is `i8`.
 - `<output_rknn_path>(optional)`: Specify the output path. The default is `model/yolo26.rknn` under the YOLO26 example. The converter creates the output directory and cleans up intermediate files after each build.
+- `--dataset`: Provide a calibration list or image directory for INT8. The converter samples up to 128 images from a directory with a fixed seed. The default calibration list contains 20 images.
 
 To convert an existing `yolo26n-op19.onnx` to RK3588 FP16, run this from the Model Zoo root:
 
@@ -97,6 +98,13 @@ python examples/yolo26/python/convert.py \
   ../weights/yolo26n-op19.onnx rk3588 fp ../weights/yolo26n-op19-rk3588-fp.rknn
 ```
 
+To use a local COCO validation image directory for RK3588 INT8 calibration:
+
+```shell
+python examples/yolo26/python/convert.py \
+  ../weights/yolo26n-op19.onnx rk3588 i8 ../weights/yolo26n-op19-rk3588-int8.rknn \
+  --dataset ../../datasets/coco/images/val2017
+```
 
 
 ## 5. Python Demo
